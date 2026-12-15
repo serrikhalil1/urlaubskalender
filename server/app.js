@@ -121,12 +121,13 @@ export async function createApp({ db, config, mailTransportFactory = null, log =
     res.status(500).json({ error: { code: 'internal' } });
   });
 
-  // ---- Aufräumen: abgelaufene Sitzungen und Links, alte E-Mails ----
+  // ---- Aufräumen: abgelaufene Sitzungen und Links, alte E-Mails, alte Fehlversuche ----
   async function housekeeping() {
     try {
       await db.query('DELETE FROM sessions WHERE expires_at < now()');
       await db.query("DELETE FROM password_tokens WHERE expires_at < now() - interval '1 day'");
       await db.query("DELETE FROM mail_outbox WHERE created_at < now() - interval '30 days'");
+      await db.query("DELETE FROM rate_limit_hits WHERE at < now() - interval '1 day'");
     } catch (err) {
       console.error('Aufräumen:', err.message);
     }

@@ -28,11 +28,11 @@ function safeReturnTo(value) {
 export function authRoutes(app) {
   const { db, config, settings, mailer, oidc } = app;
   const r = express.Router();
-  const perAccount = createLimiter({ limit: 10, windowMs: 10 * 60 * 1000 });
-  const perAddress = createLimiter({ limit: 60, windowMs: 10 * 60 * 1000 });
+  const perAccount = createLimiter(db, { name: 'account', limit: 10, windowMs: 10 * 60 * 1000 });
+  const perAddress = createLimiter(db, { name: 'address', limit: 60, windowMs: 10 * 60 * 1000 });
   // Unabhängig vom Absender: Wer von vielen Adressen aus dasselbe Konto durchprobiert, wird trotzdem gebremst
-  const perAccountAny = createLimiter({ limit: 30, windowMs: 15 * 60 * 1000 });
-  const perResetAddress = createLimiter({ limit: 3, windowMs: 15 * 60 * 1000 });
+  const perAccountAny = createLimiter(db, { name: 'account-any', limit: 30, windowMs: 15 * 60 * 1000 });
+  const perResetAddress = createLimiter(db, { name: 'reset', limit: 3, windowMs: 15 * 60 * 1000 });
   let dummyHash = null;
 
   const userCount = async (q = db) => (await q.one('SELECT count(*)::int AS n FROM users')).n;
@@ -67,7 +67,7 @@ export function authRoutes(app) {
 
   // Ersteinrichtung: legt den ersten Haupt-Admin an. Der Code steht beim Start im Serverprotokoll.
   r.post('/setup', async (req, res) => {
-    if (!perAddress.take(`setup:${clientKey(req.ip)}`)) fail(429, 'too_many_attempts');
+    if (!(await perAddress.take(`setup:${clientKey(req.ip)}`))) fail(429, 'too_many_attempts');
     const b = req.body || {};
     if ((await userCount()) > 0) fail(409, 'setup_done');
     if (!app.state.setupCode || !safeEqual(String(b.code || '').trim().toUpperCase(), app.state.setupCode)) fail(403, 'setup_code_invalid');
@@ -94,7 +94,9 @@ export function authRoutes(app) {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     const from = clientKey(req.ip);
-    if (!perAddress.take(`login:${from}`) || !perAccount.take(`login:${from}:${email}`) || !perAccountAny.take(`login:${email}`)) fail(429, 'too_many_attempts');
+    if (!(await perAddress.take(`login:${from}`)) || !(await perAccount.take(`login:${from}:${email}`)) || !(await perAccountAny.take(`login:${email}`))) {
+      fail(429, 'too_many_attempts');
+    }
     const user = email ? await db.one('SELECT id, password_hash, is_admin, active FROM users WHERE lower(email) = $1', [email]) : null;
     // Auch ohne passendes Konto rechnen, damit die Antwortzeit nichts verrät
     dummyHash = dummyHash || (await hashPassword(randomToken(16)));
@@ -102,8 +104,8 @@ export function authRoutes(app) {
     if (!user || !user.password_hash || !ok || !user.active) fail(401, 'invalid_credentials');
     // Sind lokale Konten abgeschaltet, bleibt die Anmeldung nur für Haupt-Admins möglich (Notzugang).
     if (!(await settings.get()).auth.localEnabled && !user.is_admin) fail(403, 'local_login_disabled');
-    perAccount.reset(`login:${from}:${email}`);
-    perAccountAny.reset(`login:${email}`);
+    await perAccount.reset(`login:${from}:${email}`);
+    await perAccountAny.reset(`login:${email}`);
     await createSession(app, res, user.id);
     res.json({ ok: true });
   });
@@ -187,10 +189,10 @@ export function authRoutes(app) {
     );
 
   r.post('/auth/password/forgot', async (req, res) => {
-    if (!perAddress.take(`forgot:${clientKey(req.ip)}`)) fail(429, 'too_many_attempts');
+    if (!(await perAddress.take(`forgot:${clientKey(req.ip)}`))) fail(429, 'too_many_attempts');
     const email = String(req.body?.email || '').trim().toLowerCase();
     // Je Adresse nur wenige Links in kurzer Zeit; die Antwort bleibt dieselbe
-    if (email && perResetAddress.take(`forgot:${email}`) && (await mailer.enabled())) {
+    if (email && (await perResetAddress.take(`forgot:${email}`)) && (await mailer.enabled())) {
       const s = await settings.get();
       const user = await db.one('SELECT id, email, first_name, locale, is_admin FROM users WHERE lower(email) = $1 AND active', [email]);
       if (user && (s.auth.localEnabled || user.is_admin)) {
@@ -209,14 +211,14 @@ export function authRoutes(app) {
   });
 
   r.get('/auth/password/token/:token', async (req, res) => {
-    if (!perAddress.take(`token:${clientKey(req.ip)}`)) fail(429, 'too_many_attempts');
+    if (!(await perAddress.take(`token:${clientKey(req.ip)}`))) fail(429, 'too_many_attempts');
     const row = await findToken(req.params.token);
     if (!row) fail(404, 'token_invalid');
     res.json({ kind: row.kind, email: row.email, firstName: row.first_name });
   });
 
   r.post('/auth/password/set', async (req, res) => {
-    if (!perAddress.take(`token:${clientKey(req.ip)}`)) fail(429, 'too_many_attempts');
+    if (!(await perAddress.take(`token:${clientKey(req.ip)}`))) fail(429, 'too_many_attempts');
     const row = await findToken(req.body?.token);
     if (!row) fail(404, 'token_invalid');
     const hash = await hashPassword(checkPassword(req.body?.password));
@@ -231,7 +233,7 @@ export function authRoutes(app) {
 
   // Eigenes Passwort ändern (nur Konten mit Passwort)
   r.post('/me/password', requireAuth, async (req, res) => {
-    if (!perAccount.take(`pw:${req.user.id}`)) fail(429, 'too_many_attempts');
+    if (!(await perAccount.take(`pw:${req.user.id}`))) fail(429, 'too_many_attempts');
     const row = await db.one('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
     if (!row.password_hash) fail(400, 'no_local_password');
     if (!(await verifyPassword(String(req.body?.current || ''), row.password_hash))) fail(403, 'invalid_credentials');

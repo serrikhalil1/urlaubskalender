@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { after, before, describe, test } from 'node:test';
+import { createLimiter } from '../server/security.js';
 import { createTestEnv, seedCompany, shutdown } from './helpers.js';
 
 after(shutdown);
@@ -75,6 +76,20 @@ describe('Anmeldung und Schutz der Schnittstelle', () => {
     let last;
     for (let i = 0; i < 11; i++) last = await b.post('/api/auth/login', { email: 'niemand@example.de', password: 'falsch-falsch' });
     assert.equal(last.status, 429);
+  });
+
+  test('die Zähler der Zugriffsbegrenzung überstehen einen Neustart', async () => {
+    const options = { name: 'neustart-test', limit: 2, windowMs: 60000 };
+    const first = createLimiter(env.db, options);
+    assert.equal(await first.take('x'), true);
+    assert.equal(await first.take('x'), true);
+    assert.equal(await first.take('x'), false);
+    // Eine neue Begrenzung mit derselben Datenbank, wie nach einem Neustart der Anwendung
+    const restarted = createLimiter(env.db, options);
+    assert.equal(await restarted.take('x'), false);
+    assert.equal(await restarted.take('y'), true);
+    await restarted.reset('x');
+    assert.equal(await restarted.take('x'), true);
   });
 
   test('schreibende Anfragen von fremden Seiten oder als Formular werden abgelehnt', async () => {

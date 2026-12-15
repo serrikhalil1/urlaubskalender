@@ -77,8 +77,6 @@ export function unseal(sealed, appSecret, purpose = 'settings') {
   }
 }
 
-const MAX_LIMITER_KEYS = 100000;
-
 /** Schlüssel für die Zugriffsbegrenzung je Absender: IPv6-Adressen zählen als ihr /64-Netz, weil ein Anschluss das ganze Netz besitzt. */
 export function clientKey(ip) {
   const s = String(ip || '');
@@ -89,38 +87,26 @@ export function clientKey(ip) {
   return `${groups.slice(0, 4).join(':')}::/64`;
 }
 
-/** Einfache Zugriffsbegrenzung im Arbeitsspeicher: höchstens `limit` Versuche je Schlüssel im Zeitfenster. */
-export function createLimiter({ limit, windowMs }) {
-  const hits = new Map();
-  const timer = setInterval(() => {
-    const cutoff = Date.now() - windowMs;
-    for (const [key, list] of hits) {
-      const kept = list.filter(t => t > cutoff);
-      if (kept.length) hits.set(key, kept);
-      else hits.delete(key);
-    }
-  }, Math.min(windowMs, 60000));
-  timer.unref();
+/**
+ * Zugriffsbegrenzung: höchstens `limit` Versuche je Schlüssel im Zeitfenster. Die Versuche stehen in der Datenbank
+ * (Tabelle rate_limit_hits), damit ein Neustart die Zähler nicht zurücksetzt. `name` trennt die Zähler mehrerer
+ * Begrenzungen mit gleichen Schlüsseln.
+ */
+export function createLimiter(db, { name, limit, windowMs }) {
+  const full = key => `${name}:${key}`;
   return {
-    /** Zählt einen Versuch und meldet, ob er noch erlaubt ist. */
-    take(key) {
-      const now = Date.now();
-      // Obergrenze für den Speicher: Ist sie erreicht, werden unbekannte Schlüssel abgelehnt statt unbegrenzt gesammelt
-      if (!hits.has(key) && hits.size >= MAX_LIMITER_KEYS) return false;
-      const list = (hits.get(key) || []).filter(t => t > now - windowMs);
-      if (list.length >= limit) {
-        hits.set(key, list);
-        return false;
-      }
-      list.push(now);
-      hits.set(key, list);
-      return true;
+    /** Zählt einen Versuch und meldet, ob er noch erlaubt ist. Abgelehnte Versuche werden nicht mitgezählt. */
+    async take(key) {
+      const row = await db.one(
+        `WITH recent AS (SELECT count(*)::int AS n FROM rate_limit_hits WHERE key = $1 AND at > now() - $2::int * interval '1 millisecond'),
+         added AS (INSERT INTO rate_limit_hits (key) SELECT $1 FROM recent WHERE n < $3::int RETURNING 1)
+         SELECT n < $3::int AS ok FROM recent`,
+        [full(key), windowMs, limit]
+      );
+      return row.ok;
     },
-    reset(key) {
-      hits.delete(key);
-    },
-    stop() {
-      clearInterval(timer);
+    async reset(key) {
+      await db.query('DELETE FROM rate_limit_hits WHERE key = $1', [full(key)]);
     }
   };
 }
