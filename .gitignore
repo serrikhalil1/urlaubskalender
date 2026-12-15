@@ -20,3 +20,6 @@ Thumbs.db
 # --- Lokale Notizen ---
 /FUNKTIONEN.md
 /VIDEO-HINWEISE.md
+
+# --- Datensicherungen (docker-setup.sh) ---
+/backups/
