@@ -27,13 +27,13 @@ Technik: Node.js mit Express, PostgreSQL, Oberfläche in HTML/CSS/JavaScript ohn
 Als normaler Benutzer (die Eingabeaufforderung endet mit `$`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/serrikhalil1/urlaubskalender/main/get.sh | sudo bash
+curl -fsSL https://github.com/serrikhalil1/urlaubskalender/releases/latest/download/get.sh | sudo bash
 ```
 
 Als `root` angemeldet (die Eingabeaufforderung endet mit `#`, zum Beispiel in einem Proxmox-Container):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/serrikhalil1/urlaubskalender/main/get.sh | bash
+curl -fsSL https://github.com/serrikhalil1/urlaubskalender/releases/latest/download/get.sh | bash
 ```
 
 > Meldet der Rechner `curl: Befehl nicht gefunden`, zuerst `apt install -y curl` eingeben (als normaler Benutzer
@@ -65,7 +65,8 @@ Abteilungen und Benutzer eintragen. Fertig.
 ### Häufige Fragen
 
 **Wie wird auf eine neue Version aktualisiert?**
-Denselben Befehl aus Schritt 2 noch einmal ausführen. Einstellungen und Daten bleiben erhalten.
+Denselben Befehl aus Schritt 2 noch einmal ausführen. Vorher wird die Datenbank automatisch gesichert; Einstellungen
+und Daten bleiben erhalten. Was sich in einer Version geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
 
 **Der Einrichtungs-Code ist verloren gegangen.**
 Mit Docker: `sudo /opt/urlaubskalender/docker-setup.sh --code`
@@ -76,12 +77,18 @@ Läuft der Rechner? Ist die Adresse richtig geschrieben (mit `http://` und `:300
 der Browser läuft, im selben Netz?
 
 **Wo liegen die Daten, und wie werden sie gesichert?**
-In der Datenbank auf dem Rechner. Am einfachsten über die Sicherung in der Anwendung unter „Einstellungen →
-Sicherung“. Zusätzlich die Datei `/opt/urlaubskalender/.env` aufbewahren (siehe [Datensicherung](#datensicherung)).
+In der Datenbank auf dem Rechner. Sie wird jeden Tag automatisch gesichert, die letzten 14 Sicherungen bleiben:
+mit Docker im Ordner `/opt/urlaubskalender/backups`, ohne Docker in `/var/backups/urlaubskalender`. Diese Ordner
+liegen auf demselben Rechner; gegen einen Defekt hilft nur eine Kopie an einem anderen Ort, zum Beispiel über die
+Sicherung in der Anwendung unter „Einstellungen → Sicherung“. Zusätzlich die Datei `/opt/urlaubskalender/.env`
+aufbewahren (siehe [Datensicherung](#datensicherung)).
 
 **Lässt sich der Urlaubskalender aus dem Internet erreichbar machen?**
-Ja, aber nur verschlüsselt über HTTPS mit einem vorgeschalteten Reverse Proxy (siehe [Reverse Proxy](#reverse-proxy)).
-Ohne HTTPS bitte nur im eigenen Netz betreiben.
+Ja, aber nur verschlüsselt über HTTPS. Ohne HTTPS gehen Passwörter unverschlüsselt durchs Netz; dann bitte nur im
+eigenen Netz betreiben. Mit Docker genügt es, bei der Adressfrage eine https-Adresse mit eigener Domain einzugeben
+(zum Beispiel `https://urlaub.example.de`): Das Zertifikat wird dann automatisch geholt. Voraussetzung ist, dass die
+Domain auf den Rechner zeigt und die Ports 80 und 443 aus dem Internet erreichbar sind. Ohne Docker siehe
+[Reverse Proxy](#reverse-proxy).
 
 ### Für Fortgeschrittene: Docker von Hand
 
@@ -90,23 +97,31 @@ Für Server und NAS mit Docker (zum Beispiel Synology, QNAP, Unraid). Gebraucht 
 
 ```bash
 mkdir urlaubskalender && cd urlaubskalender
-curl -fsSLO https://raw.githubusercontent.com/serrikhalil1/urlaubskalender/main/docker-compose.yml
-curl -fsSLO https://raw.githubusercontent.com/serrikhalil1/urlaubskalender/main/docker-setup.sh
+curl -fsSLO https://github.com/serrikhalil1/urlaubskalender/releases/latest/download/docker-compose.yml
+curl -fsSLO https://github.com/serrikhalil1/urlaubskalender/releases/latest/download/docker-setup.sh
 chmod +x docker-setup.sh
 sudo ./docker-setup.sh
 ```
 
 Das Skript legt die Datei `.env` mit der Adresse und zufälligen Passwörtern an, lädt das fertige Programm
-(`ghcr.io/serrikhalil1/urlaubskalender`) und eine PostgreSQL-Datenbank und startet beides. Die Daten liegen im
-Docker-Volume `urlaubskalender_db-data`.
+(`ghcr.io/serrikhalil1/urlaubskalender` in der Version des Release) und eine PostgreSQL-Datenbank und startet beides.
+Die Daten liegen im Docker-Volume `urlaubskalender_db-data`, die täglichen Sicherungen im Ordner `backups`.
 
 | Aufgabe | Befehl |
 |---|---|
-| Neue Version holen | `sudo ./docker-setup.sh --update` |
+| Neue Version holen (sichert vorher die Datenbank) | `sudo ./docker-setup.sh --update` |
 | Einrichtungs-Code erneut anzeigen | `sudo ./docker-setup.sh --code` |
 | Meldungen ansehen | `sudo docker compose logs -f app` |
 | Anhalten / wieder starten | `sudo docker compose stop` / `sudo docker compose start` |
-| Datenbank zusätzlich sichern | `sudo docker compose exec db pg_dump -U urlaubskalender urlaubskalender > sicherung.sql` |
+| Sicherung von Hand | `sudo docker compose exec -T db pg_dump -U urlaubskalender -Fc urlaubskalender > backups/hand.dump` |
+| Sicherung einspielen | `sudo docker compose stop app`, dann `sudo docker compose exec -T db pg_restore -U urlaubskalender -d urlaubskalender --clean --if-exists < backups/DATEI.dump`, dann `sudo docker compose start app` |
+
+Eigene Anpassungen (zum Beispiel ein anderer Ordner für Sicherungen) gehören in eine Datei
+`docker-compose.override.yml` daneben; `docker-compose.yml` wird bei jedem Update ersetzt.
+
+Die Container laufen schreibgeschützt und ohne unnötige Rechte. Mit einer https-Adresse startet zusätzlich
+[Caddy](https://caddyserver.com/) und holt das Zertifikat; wer schon einen eigenen Reverse Proxy hat, richtet mit
+`sudo ./docker-setup.sh --own-proxy` ein (dann lauscht die Anwendung nur auf `127.0.0.1:3000`).
 
 Ohne Terminal (zum Beispiel in der Oberfläche eines NAS) die Datei `docker-compose.yml` als Projekt anlegen und
 daneben eine Datei `.env` mit diesen Werten speichern (die Passwörter durch eigene, lange Zufallswerte ersetzen,
@@ -121,7 +136,8 @@ POSTGRES_PASSWORD=ein-langer-zufallswert
 
 Der Einrichtungs-Code steht dann im Protokoll des Containers `app`.
 
-Für HTTPS hinter einem Reverse Proxy in `.env` die https-Adresse als `BASE_URL` und `TRUST_PROXY=1` eintragen und
+Weitere mögliche Werte in `.env`: `BACKUP_KEEP` (Anzahl der täglichen Sicherungen, Standard 14), `APP_TIMEZONE`,
+`SESSION_DAYS`, `SESSION_MAX_DAYS` (siehe [Konfiguration](#konfiguration)). Nach einer Änderung
 `sudo ./docker-setup.sh` erneut starten.
 
 Ohne Docker direkt auf einem Linux-Server: siehe [Installation auf einem Linux-Server](#installation-auf-einem-linux-server).
@@ -256,20 +272,34 @@ geprüft).
 
 ### Aktualisieren
 
+Am einfachsten mit dem [Befehl aus Schritt 2](#in-4-schritten). Er wechselt auf die neueste veröffentlichte Version.
+Von Hand:
+
 ```bash
 cd /opt/urlaubskalender
-sudo git pull
+sudo git fetch --tags
+sudo git checkout v1.1.0      # gewünschte Version, siehe CHANGELOG.md
 sudo ./install.sh
 ```
 
-Das Skript lässt die Datei `.env` und die Datenbank unverändert, installiert die Abhängigkeiten neu und startet den
-Dienst neu. Von Hand: `git pull`, `npm ci --omit=dev`, Dienst neu starten.
+Das Skript sichert zuerst die Datenbank (und bricht ab, wenn das nicht gelingt), lässt die Datei `.env` und die
+Datenbank sonst unverändert, installiert die Abhängigkeiten neu und startet den Dienst neu.
 
 ### Datensicherung
 
-Alles Wesentliche liegt in der Datenbank: `pg_dump urlaubskalender`. Zusätzlich die Datei `.env` sichern:
-Ohne denselben `APP_SECRET` lassen sich das gespeicherte SMTP-Passwort und das Client-Secret nicht mehr
-entschlüsseln (sie müssten dann neu eingetragen werden).
+`install.sh` richtet eine tägliche Sicherung ein (systemd-Timer `urlaubskalender-backup.timer`). Sie liegt in
+`/var/backups/urlaubskalender`, die letzten 14 bleiben erhalten; vor jedem Update kommt eine weitere hinzu
+(`vor-update-…`). Einspielen:
+
+```bash
+sudo systemctl stop urlaubskalender
+sudo runuser -u postgres -- pg_restore -d urlaubskalender --clean --if-exists /var/backups/urlaubskalender/DATEI.dump
+sudo systemctl start urlaubskalender
+```
+
+Zusätzlich die Datei `.env` sichern: Ohne denselben `APP_SECRET` lassen sich das gespeicherte SMTP-Passwort und das
+Client-Secret nicht mehr entschlüsseln (sie müssten dann neu eingetragen werden). Die Sicherungen liegen auf demselben
+Rechner; für den Fall eines Defekts gehört eine Kopie an einen anderen Ort.
 
 ## Konfiguration
 
@@ -380,6 +410,12 @@ ihn regelmäßig ab; dafür muss der Server für das jeweilige Kalenderprogramm 
 | `scripts/` | `dev.js` (lokaler Start), `seed-demo.js` (Beispieldaten) |
 | `install.sh` | Einrichtung auf einem Server (siehe oben) |
 | `test/` | Automatische Tests |
+
+## Versionen und Sicherheit
+
+Was sich in welcher Version geändert hat, steht in [CHANGELOG.md](CHANGELOG.md). Sicherheitslücken bitte vertraulich
+melden, wie in [SECURITY.md](SECURITY.md) beschrieben. Wie eine neue Version entsteht, steht in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Lizenz
 
