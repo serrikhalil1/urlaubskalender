@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+.env
+.env.*
+test
+scripts
+*.md
+install.sh
+get.sh
+docker-setup.sh
+docker-compose.yml
+Dockerfile

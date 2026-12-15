@@ -1,0 +1,37 @@
+# Urlaubskalender mit Docker. Einrichtung am einfachsten mit: ./docker-setup.sh
+# Die Werte (Adresse, Port, Passwörter) stehen in der Datei .env daneben, die docker-setup.sh anlegt.
+name: urlaubskalender
+
+services:
+  app:
+    image: ${IMAGE:-ghcr.io/serrikhalil1/urlaubskalender:latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Weitere Einstellungen aus .env.example (zum Beispiel APP_TIMEZONE) können in .env ergänzt werden.
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATABASE_URL: postgres://urlaubskalender:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}@db:5432/urlaubskalender
+    ports:
+      - "${PORT:-3000}:3000"
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: urlaubskalender
+      POSTGRES_DB: urlaubskalender
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U urlaubskalender -d urlaubskalender"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  db-data:

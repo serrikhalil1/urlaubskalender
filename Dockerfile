@@ -1,0 +1,26 @@
+# Urlaubskalender als Container. Gebaut wird das Image automatisch von GitHub (.github/workflows/docker.yml);
+# zum Ausprobieren lokal: docker build -t urlaubskalender .
+FROM node:24-alpine
+
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=3000
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && npm cache clean --force
+
+COPY server ./server
+COPY public ./public
+
+# Der Dienst läuft als Benutzer node (ID 1000) ohne Administratorrechte und kann sein eigenes Programm nicht verändern.
+USER 1000:1000
+
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+
+CMD ["node", "server/index.js"]
