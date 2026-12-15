@@ -32,3 +32,8 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+    # Eine neue Hauptversion von PostgreSQL kann die vorhandenen Daten nicht lesen; sie braucht einen eigenen Umzug
+    # (Dump und Restore) und wird deshalb nie automatisch vorgeschlagen. Kleinere Updates kommen weiterhin.
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
