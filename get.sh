@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Urlaubskalender – Installation mit einem Befehl:
 #
-#   curl -fsSL https://raw.githubusercontent.com/serrikhalil1/urlaubskalender/main/get.sh | sudo bash
+#   curl -fsSL https://github.com/serrikhalil1/urlaubskalender/releases/latest/download/get.sh | sudo bash
 #
-# Das Skript fragt, ob der Urlaubskalender mit Docker oder direkt auf diesem Rechner laufen soll, lädt das
-# Nötige nach /opt/urlaubskalender und startet die passende Einrichtung (docker-setup.sh oder install.sh).
-# Erneut aufgerufen, aktualisiert es eine vorhandene Installation.
+# Das Skript fragt, ob der Urlaubskalender mit Docker oder direkt auf diesem Rechner laufen soll, lädt die
+# neueste veröffentlichte Version nach /opt/urlaubskalender und startet die passende Einrichtung
+# (docker-setup.sh oder install.sh). Erneut aufgerufen, aktualisiert es eine vorhandene Installation.
 set -Eeuo pipefail
 umask 022
 
 REPO=${URLAUB_REPO:-https://github.com/serrikhalil1/urlaubskalender.git}
-RAW=${URLAUB_RAW:-https://raw.githubusercontent.com/serrikhalil1/urlaubskalender/main}
+# Hier liegen die Dateien der neuesten veröffentlichten Version (nicht der Entwicklungsstand auf main).
+DOWNLOAD=${URLAUB_DOWNLOAD:-https://github.com/serrikhalil1/urlaubskalender/releases/latest/download}
 TARGET=${URLAUB_DIR:-/opt/urlaubskalender}
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -102,9 +103,8 @@ run_docker() {
 	install_docker
 	say "Dateien laden"
 	mkdir -p "$TARGET"
-	curl -fsSL "$RAW/docker-compose.yml" -o "$TARGET/docker-compose.yml"
-	curl -fsSL "$RAW/docker-setup.sh" -o "$TARGET/docker-setup.sh"
-	curl -fsSL "$RAW/.env.example" -o "$TARGET/.env.example"
+	curl -fsSL "$DOWNLOAD/docker-compose.yml" -o "$TARGET/docker-compose.yml"
+	curl -fsSL "$DOWNLOAD/docker-setup.sh" -o "$TARGET/docker-setup.sh"
 	chmod 755 "$TARGET/docker-setup.sh"
 	info "Gespeichert in $TARGET"
 	if [[ -f $TARGET/.env ]]; then
@@ -123,16 +123,22 @@ run_direct() {
 	fi
 	say "Programm laden"
 	if [[ -d $TARGET/.git ]]; then
-		git -C "$TARGET" pull --ff-only
+		git -C "$TARGET" fetch --quiet --tags --force origin
 	else
 		[[ ! -e $TARGET ]] || die "$TARGET ist schon vorhanden, aber keine Installation des Urlaubskalenders. Bitte den Ordner prüfen."
-		git clone "$REPO" "$TARGET"
+		git clone --quiet "$REPO" "$TARGET"
 	fi
+	# Die neueste veröffentlichte Version (höchste Versionsnummer vX.Y.Z), nicht der Entwicklungsstand
+	local version
+	version=$(git -C "$TARGET" tag -l 'v*' --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found = 1 }')
+	[[ -n $version ]] || die "Es gibt noch keine veröffentlichte Version."
+	git -C "$TARGET" -c advice.detachedHead=false checkout --quiet "$version"
+	info "Version $version in $TARGET"
 	"$TARGET/install.sh" </dev/tty
 }
 
 main() {
-	[[ $EUID -eq 0 ]] || die "Bitte mit Administratorrechten starten: curl -fsSL $RAW/get.sh | sudo bash"
+	[[ $EUID -eq 0 ]] || die "Bitte mit Administratorrechten starten: curl -fsSL $DOWNLOAD/get.sh | sudo bash"
 	[[ -r /dev/tty ]] || die "Dieses Skript braucht eine Eingabemöglichkeit (Terminal)."
 	command -v curl >/dev/null || apt_install curl ca-certificates
 	say "Urlaubskalender installieren"
