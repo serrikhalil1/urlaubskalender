@@ -3,6 +3,17 @@
 Alle nennenswerten Änderungen am Urlaubskalender. Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/),
 die Versionsnummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.1.1] - 2026-12-15
+
+### Geändert
+
+- Das Docker-Image basiert auf Node.js 26 (vorher 24). Die direkte Installation mit `install.sh` bleibt bei
+  Node.js 24.
+- helmet 9.0.0 (Sicherheits-Header der Anwendung).
+- Die automatischen Tests laufen unter Node.js 24 und 26.
+- Dependabot schlägt keine neuen Hauptversionen von PostgreSQL mehr vor, weil diese einen eigenen Umzug der Daten
+  brauchen.
+
 ## [1.1.0] - 2026-12-15
 
 ### Hinzugefügt
@@ -37,5 +48,6 @@ die Versionsnummern folgen [Semantic Versioning](https://semver.org/lang/de/).
 
 Erste Veröffentlichung.
 
+[1.1.1]: https://github.com/serrikhalil1/urlaubskalender/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/serrikhalil1/urlaubskalender/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/serrikhalil1/urlaubskalender/releases/tag/v1.0.0
