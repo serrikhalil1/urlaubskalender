@@ -3,21 +3,25 @@
 #
 # Aufruf im Ordner mit docker-compose.yml:
 #   ./docker-setup.sh            erste Einrichtung oder erneuter Start
-#   ./docker-setup.sh --update   neue Version holen und neu starten
+#   ./docker-setup.sh --update   Datenbank sichern, neueste Version holen und neu starten
 #   ./docker-setup.sh --code     Einrichtungs-Code erneut anzeigen
 #
 # Beim ersten Aufruf legt das Skript die Datei .env mit Adresse und zufälligen Passwörtern an. Eine vorhandene
-# .env bleibt unverändert, ebenso die Daten in der Datenbank.
+# .env bleibt unverändert, ebenso die Daten in der Datenbank. Sicherungen liegen im Ordner backups daneben.
 set -Eeuo pipefail
 umask 077
 trap 'printf "\nAbgebrochen in Zeile %s. Die Meldung darüber nennt den Grund.\n" "$LINENO" >&2' ERR
 
 APP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ENV_FILE=$APP_DIR/.env
+BACKUP_DIR=$APP_DIR/backups
+# Hier liegen die Dateien der neuesten veröffentlichten Version.
+DOWNLOAD=${URLAUB_DOWNLOAD:-https://github.com/serrikhalil1/urlaubskalender/releases/latest/download}
 
 BASE_URL=
 PORT=3000
 ASSUME_YES=0
+OWN_PROXY=0
 ACTION=install
 
 usage() {
@@ -25,9 +29,11 @@ usage() {
 Aufruf: ./docker-setup.sh [Optionen]
 
   --base-url ADRESSE   Adresse, unter der die Anwendung im Browser aufgerufen wird,
-                       zum Beispiel http://192.168.0.20:3000
+                       zum Beispiel http://192.168.0.20:3000 oder https://urlaub.example.de
   --port NUMMER        Port auf diesem Rechner (Standard: 3000)
-  --update             neue Version herunterladen und neu starten
+  --own-proxy          bei einer https-Adresse keinen eigenen HTTPS-Dienst (Caddy) starten,
+                       weil schon ein Reverse Proxy davor steht
+  --update             Datenbank sichern, neueste Version holen und neu starten
   --code               Einrichtungs-Code erneut anzeigen
   --yes                keine Rückfragen, Standardwerte nehmen
   -h, --help           diese Hilfe
@@ -57,12 +63,21 @@ parse_args() {
 			PORT=$2
 			shift 2
 			;;
+		--own-proxy)
+			OWN_PROXY=1
+			shift
+			;;
 		--update)
 			ACTION=update
 			shift
 			;;
 		--code)
 			ACTION=code
+			shift
+			;;
+		--start)
+			# intern: nach dem Laden der neuesten Fassung dieses Skripts nur noch starten
+			ACTION=start
 			shift
 			;;
 		--yes)
@@ -83,7 +98,10 @@ parse_args() {
 }
 
 compose() {
-	docker compose --project-directory "$APP_DIR" -f "$APP_DIR/docker-compose.yml" "$@"
+	local files=(-f "$APP_DIR/docker-compose.yml")
+	# Eigene Anpassungen in docker-compose.override.yml bleiben bei Updates erhalten
+	if [[ -f $APP_DIR/docker-compose.override.yml ]]; then files+=(-f "$APP_DIR/docker-compose.override.yml"); fi
+	docker compose --project-directory "$APP_DIR" "${files[@]}" "$@"
 }
 
 check_docker() {
@@ -114,7 +132,7 @@ local_address() {
 }
 
 ask_address() {
-	local default_url
+	local default_url host
 	default_url="http://$(local_address):$PORT"
 	if [[ -z $BASE_URL ]]; then
 		if [[ $ASSUME_YES -eq 1 || ! -t 0 ]]; then
@@ -134,6 +152,13 @@ ask_address() {
 	BASE_URL=${BASE_URL%/}
 	[[ $BASE_URL =~ ^https?://[^/[:space:]]+$ ]] ||
 		die "Die Adresse muss mit http:// oder https:// beginnen und darf keinen Pfad enthalten (Beispiel: http://192.168.0.20:3000)."
+	if [[ $BASE_URL == https://* && $OWN_PROXY -eq 0 ]]; then
+		host=${BASE_URL#https://}
+		[[ $host != *:* ]] ||
+			die "Eine https-Adresse für das automatische Zertifikat darf keinen Port enthalten (Beispiel: https://urlaub.example.de)."
+		[[ ! $host =~ ^[0-9.]+$ && $host == *.* ]] ||
+			die "Für ein https-Zertifikat ist ein Domainname nötig (Beispiel: https://urlaub.example.de), keine IP-Adresse. Ohne eigene Domain bitte die http-Adresse nehmen."
+	fi
 }
 
 write_env() {
@@ -141,20 +166,78 @@ write_env() {
 	: >"$ENV_FILE"
 	chmod 600 "$ENV_FILE"
 	{
-		echo "# Erzeugt von docker-setup.sh am $(date +%F). Weitere Einstellungen stehen in .env.example."
+		echo "# Erzeugt von docker-setup.sh am $(date +%F). Weitere Einstellungen: siehe README."
 		echo "# Diese Datei gehört in die Datensicherung: Ohne denselben APP_SECRET lassen sich gespeicherte"
 		echo "# Zugangsdaten (SMTP-Passwort, Client-Secret) nicht mehr entschlüsseln."
 		echo "BASE_URL=$BASE_URL"
 		echo "PORT=$PORT"
 		echo "APP_SECRET=$(random_hex 32)"
 		echo "POSTGRES_PASSWORD=$(random_hex 24)"
-		if [[ $BASE_URL == https://* ]]; then echo "TRUST_PROXY=1"; fi
+		echo "# Anzahl der täglichen Sicherungen im Ordner backups, die aufbewahrt werden"
+		echo "BACKUP_KEEP=14"
+		if [[ $BASE_URL == https://* ]]; then
+			# Die Anwendung ist dann nur noch über den vorgeschalteten HTTPS-Dienst erreichbar
+			echo "TRUST_PROXY=1"
+			echo "BIND_ADDRESS=127.0.0.1"
+			if [[ $OWN_PROXY -eq 0 ]]; then
+				echo "DOMAIN=${BASE_URL#https://}"
+				echo "COMPOSE_PROFILES=https"
+			fi
+		fi
 	} >>"$ENV_FILE"
 	info "Die Datei .env ist angelegt (Adresse: $BASE_URL)."
+	if [[ $BASE_URL == https://* && $OWN_PROXY -eq 0 ]]; then
+		info ""
+		info "Für die https-Adresse holt Caddy automatisch ein Zertifikat von Let's Encrypt. Dafür muss"
+		info "die Domain ${BASE_URL#https://} auf diesen Rechner zeigen, und die Ports 80 und 443 müssen"
+		info "aus dem Internet erreichbar sein (Portfreigabe im Router)."
+	fi
 }
 
 env_value() {
 	sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1
+}
+
+prepare_backup_dir() {
+	mkdir -p "$BACKUP_DIR"
+	chmod 700 "$BACKUP_DIR"
+}
+
+# Sichert die Datenbank, bevor eine neue Version sie verändern kann. Läuft die Datenbank nicht, gibt es nichts zu sichern.
+backup_before_update() {
+	say "Datenbank sichern"
+	prepare_backup_dir
+	if [[ -z $(compose ps --status running -q db 2>/dev/null) ]]; then
+		info "Die Datenbank läuft gerade nicht, die Sicherung wird übersprungen."
+		return
+	fi
+	local file
+	file=$BACKUP_DIR/vor-update-$(date +%Y-%m-%d-%H%M%S).dump
+	if ! compose exec -T db pg_dump -U urlaubskalender -Fc urlaubskalender >"$file"; then
+		rm -f "$file"
+		die "Die Sicherung vor dem Update ist fehlgeschlagen. Das Update wurde nicht durchgeführt."
+	fi
+	info "Gesichert in $file"
+	# Nur die letzten fünf Sicherungen vor Updates aufbewahren (die Namen enthalten Datum und Uhrzeit)
+	find "$BACKUP_DIR" -maxdepth 1 -name 'vor-update-*.dump' | sort -r | tail -n +6 | xargs -r rm -f --
+}
+
+# Lädt docker-compose.yml und dieses Skript in der neuesten veröffentlichten Fassung.
+download_latest() {
+	say "Neueste Version laden"
+	command -v curl >/dev/null || die "curl fehlt. Bitte installieren (zum Beispiel: apt install curl) und erneut starten."
+	local name tmp
+	for name in docker-compose.yml docker-setup.sh; do
+		tmp=$(mktemp "$APP_DIR/.$name.XXXXXX")
+		if ! curl -fsSL "$DOWNLOAD/$name" -o "$tmp" || ! [[ -s $tmp ]]; then
+			rm -f "$tmp"
+			die "$name ließ sich nicht herunterladen ($DOWNLOAD/$name). Ist der Rechner mit dem Internet verbunden?"
+		fi
+		chmod 644 "$tmp"
+		mv -f "$tmp" "$APP_DIR/$name"
+	done
+	chmod 755 "$APP_DIR/docker-setup.sh"
+	info "docker-compose.yml und docker-setup.sh sind auf dem neuesten Stand."
 }
 
 # Fragt die Anwendung im Container ab: gibt das Ergebnis von /api/public als "ja" (Ersteinrichtung offen) oder
@@ -192,17 +275,18 @@ show_code() {
 		info "Einrichtungs-Code: $code"
 	else
 		info "Der Code steht nicht mehr im Protokoll. Ein Neustart erzeugt einen neuen:"
-		info "  docker compose restart app   und danach   ./docker-setup.sh --code"
+		info "  docker compose --project-directory $APP_DIR restart app   und danach   $APP_DIR/docker-setup.sh --code"
 	fi
 }
 
 start() {
+	prepare_backup_dir
 	say "Programm herunterladen"
 	compose pull --ignore-pull-failures
 	say "Starten"
 	compose up -d --remove-orphans ||
 		die "Der Urlaubskalender ließ sich nicht starten. Häufige Gründe: keine Internetverbindung, das Programm ist
-       (noch) nicht zum Herunterladen freigegeben (Meldung \"unauthorized\") oder Port $(env_value PORT) ist schon belegt.
+       (noch) nicht zum Herunterladen freigegeben (Meldung \"unauthorized\") oder ein Port ist schon belegt.
        Nach dem Beheben ./docker-setup.sh erneut starten."
 	wait_until_ready
 	info "Der Urlaubskalender läuft und startet künftig mit Docker automatisch."
@@ -210,8 +294,9 @@ start() {
 	info "Im Browser öffnen: $(env_value BASE_URL)"
 	show_code
 	info ""
-	info "Neue Version holen: ./docker-setup.sh --update"
-	info "Meldungen ansehen:  docker compose logs -f app"
+	info "Neue Version holen:   $APP_DIR/docker-setup.sh --update"
+	info "Tägliche Sicherungen: $BACKUP_DIR"
+	info "Meldungen ansehen:    docker compose --project-directory $APP_DIR logs -f app"
 }
 
 main() {
@@ -223,6 +308,13 @@ main() {
 		show_code
 		;;
 	update)
+		[[ -f $ENV_FILE ]] || die "Noch nicht eingerichtet. Bitte zuerst ./docker-setup.sh starten."
+		backup_before_update
+		download_latest
+		# Mit der gerade geladenen Fassung dieses Skripts weitermachen
+		exec "$APP_DIR/docker-setup.sh" --start
+		;;
+	start)
 		[[ -f $ENV_FILE ]] || die "Noch nicht eingerichtet. Bitte zuerst ./docker-setup.sh starten."
 		start
 		;;

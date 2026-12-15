@@ -1,6 +1,10 @@
 # Urlaubskalender als Container. Gebaut wird das Image automatisch von GitHub (.github/workflows/docker.yml);
 # zum Ausprobieren lokal: docker build -t urlaubskalender .
-FROM node:24-alpine
+# Basis-Image mit fester Prüfsumme; Dependabot schlägt neue Fassungen als Pull Request vor.
+FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+
+LABEL org.opencontainers.image.source="https://github.com/serrikhalil1/urlaubskalender" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \

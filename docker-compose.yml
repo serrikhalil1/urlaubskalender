@@ -1,26 +1,59 @@
 # Urlaubskalender mit Docker. Einrichtung am einfachsten mit: ./docker-setup.sh
 # Die Werte (Adresse, Port, Passwörter) stehen in der Datei .env daneben, die docker-setup.sh anlegt.
+# Eigene Anpassungen gehören in eine Datei docker-compose.override.yml, nicht hierher: Diese Datei wird bei
+# jedem Update ersetzt.
 name: urlaubskalender
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
 
 services:
   app:
+    <<: *hardening
+    # Bei einer veröffentlichten Version steht hier deren Nummer statt "latest".
     image: ${IMAGE:-ghcr.io/serrikhalil1/urlaubskalender:latest}
-    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
-    # Weitere Einstellungen aus .env.example (zum Beispiel APP_TIMEZONE) können in .env ergänzt werden.
-    env_file: .env
+    cap_drop:
+      - ALL
+    mem_limit: 1g
+    pids_limit: 200
+    # Nur die Werte, die die Anwendung braucht; das Datenbankpasswort steckt allein in DATABASE_URL.
     environment:
+      BASE_URL: ${BASE_URL:?BASE_URL fehlt in .env}
+      APP_SECRET: ${APP_SECRET:?APP_SECRET fehlt in .env}
+      DATABASE_URL: postgres://urlaubskalender:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}@db:5432/urlaubskalender
       HOST: 0.0.0.0
       PORT: "3000"
-      DATABASE_URL: postgres://urlaubskalender:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}@db:5432/urlaubskalender
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      APP_TIMEZONE: ${APP_TIMEZONE:-}
+      SESSION_DAYS: ${SESSION_DAYS:-}
+      SESSION_MAX_DAYS: ${SESSION_MAX_DAYS:-}
     ports:
-      - "${PORT:-3000}:3000"
+      - "${BIND_ADDRESS:-0.0.0.0}:${PORT:-3000}:3000"
 
   db:
-    image: postgres:17-alpine
-    restart: unless-stopped
+    <<: *hardening
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    # Der Startvorgang von PostgreSQL legt Ordner an und wechselt danach zum Benutzer postgres.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - DAC_READ_SEARCH
+      - FOWNER
+      - SETGID
+      - SETUID
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
     environment:
       POSTGRES_USER: urlaubskalender
       POSTGRES_DB: urlaubskalender
@@ -33,5 +66,60 @@ services:
       timeout: 5s
       retries: 20
 
+  # Tägliche Sicherung der Datenbank in den Ordner ./backups (die letzten BACKUP_KEEP Stück, Standard 14).
+  backup:
+    <<: *hardening
+    image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    depends_on:
+      db:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    environment:
+      PGHOST: db
+      PGUSER: urlaubskalender
+      PGDATABASE: urlaubskalender
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt in .env}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - ./backups:/backups
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        while true; do
+          f=/backups/urlaubskalender-$$(date +%Y-%m-%d-%H%M).dump
+          if pg_dump -Fc -f "$$f.tmp"; then
+            mv "$$f.tmp" "$$f" && echo "Sicherung angelegt: $$f"
+          else
+            rm -f "$$f.tmp"; echo "Sicherung fehlgeschlagen" >&2
+          fi
+          ls -1t /backups/urlaubskalender-*.dump 2>/dev/null | tail -n +$$((BACKUP_KEEP + 1)) | xargs -r rm -f
+          sleep 86400
+        done
+
+  # Nur mit https-Adresse (COMPOSE_PROFILES=https in .env): holt das Zertifikat von Let's Encrypt und reicht die
+  # Anfragen an die Anwendung weiter. Voraussetzung: Die Domain zeigt auf diesen Rechner, Ports 80 und 443 sind offen.
+  caddy:
+    <<: *hardening
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    profiles: ["https"]
+    depends_on:
+      - app
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN:-localhost}", "--to", "app:3000"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+
 volumes:
   db-data:
+  caddy-data:
+  caddy-config:
