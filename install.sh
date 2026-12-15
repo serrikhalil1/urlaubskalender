@@ -19,6 +19,10 @@ PG_MIN=13                # mindestens nötige Hauptversion von PostgreSQL
 APP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ENV_FILE=$APP_DIR/.env
 UNIT_FILE=/etc/systemd/system/$APP_NAME.service
+BACKUP_DIR=/var/backups/$APP_NAME
+BACKUP_UNIT=/etc/systemd/system/$APP_NAME-backup.service
+BACKUP_TIMER=/etc/systemd/system/$APP_NAME-backup.timer
+BACKUP_KEEP=14 # so viele tägliche Sicherungen bleiben erhalten
 
 BASE_URL=
 PORT=3000
@@ -320,6 +324,69 @@ configure() {
 	fi
 }
 
+# ---------- Datensicherung ----------
+# Ob die Datenbank des Urlaubskalenders auf diesem Rechner liegt (nur dann kann das Skript sie sichern).
+local_database() {
+	id postgres >/dev/null 2>&1 && command -v psql >/dev/null &&
+		[[ $(pg -c "select 1 from pg_database where datname = '$APP_NAME'" 2>/dev/null) == 1 ]]
+}
+
+# Sichert die Datenbank, bevor eine neue Version sie verändern kann.
+backup_before_update() {
+	say "Datenbank sichern"
+	if ! local_database; then
+		info "Die Datenbank liegt nicht auf diesem Rechner, die Sicherung wird übersprungen."
+		return
+	fi
+	install -d -o postgres -g postgres -m 700 "$BACKUP_DIR"
+	local file
+	file=$BACKUP_DIR/vor-update-$(date +%Y-%m-%d-%H%M%S).dump
+	if ! (cd / && runuser -u postgres -- pg_dump -Fc -f "$file" "$APP_NAME"); then
+		rm -f "$file"
+		die "Die Sicherung vor dem Update ist fehlgeschlagen. Das Update wurde nicht durchgeführt."
+	fi
+	info "Gesichert in $file"
+	# Nur die letzten fünf Sicherungen vor Updates aufbewahren (die Namen enthalten Datum und Uhrzeit)
+	find "$BACKUP_DIR" -maxdepth 1 -name 'vor-update-*.dump' | sort -r | tail -n +6 | xargs -r rm -f --
+}
+
+# Richtet die tägliche Sicherung der Datenbank nach $BACKUP_DIR ein (systemd-Timer).
+setup_backup() {
+	say "Tägliche Sicherung"
+	if ! local_database; then
+		info "Die Datenbank liegt nicht auf diesem Rechner. Bitte die Sicherung dort einrichten."
+		return
+	fi
+	install -d -o postgres -g postgres -m 700 "$BACKUP_DIR"
+	cat >"$BACKUP_UNIT" <<EOF
+[Unit]
+Description=Urlaubskalender: Sicherung der Datenbank
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+UMask=0077
+ExecStart=/bin/sh -c 'f=$BACKUP_DIR/$APP_NAME-\$\$(date +%%Y-%%m-%%d-%%H%%M).dump; pg_dump -Fc -f "\$\$f.tmp" $APP_NAME && mv "\$\$f.tmp" "\$\$f" || { rm -f "\$\$f.tmp"; exit 1; }; ls -1t $BACKUP_DIR/$APP_NAME-*.dump | tail -n +$((BACKUP_KEEP + 1)) | xargs -r rm -f'
+EOF
+	cat >"$BACKUP_TIMER" <<EOF
+[Unit]
+Description=Urlaubskalender: tägliche Sicherung der Datenbank
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+	systemctl daemon-reload
+	systemctl enable --now "$APP_NAME-backup.timer" >/dev/null 2>&1
+	info "Jeden Tag wird die Datenbank nach $BACKUP_DIR gesichert (die letzten $BACKUP_KEEP Sicherungen bleiben)."
+}
+
 # ---------- Dienst ----------
 # Gibt die Dienstbeschreibung für systemd aus.
 render_unit() {
@@ -452,6 +519,7 @@ main() {
 	ensure_tools
 	ensure_node
 	if [[ -f $ENV_FILE ]]; then
+		backup_before_update
 		ensure_user
 		install_dependencies
 		say "Konfiguration"
@@ -464,6 +532,7 @@ main() {
 		setup_database
 		configure
 	fi
+	setup_backup
 	start_service
 }
 
