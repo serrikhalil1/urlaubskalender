@@ -18,7 +18,7 @@
   "dependencies": {
     "express": "^5.3.0",
     "helmet": "^9.0.0",
-    "nodemailer": "^10.6.7",
+    "nodemailer": "^10.6.8",
     "openid-client": "^6.9.1",
     "pg": "^8.23.1"
   },
